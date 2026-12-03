@@ -47,8 +47,7 @@ jobs:
       - name: Assemble
         env:
           FORMAT: ${{ github.event.client_payload.meta.output_format }}
-        run: |
-          if [ "$FORMAT" = "aab" ]; then gradle bundleRelease --no-daemon; else gradle assembleRelease --no-daemon; fi
+        run: bash assemble.sh
       - name: Name Joker files
         env:
           BUILD_ID: ${{ github.event.client_payload.build_id }}
