@@ -34,6 +34,7 @@ jobs:
           OPT_EXTERNAL: ${{ github.event.client_payload.options.external_links }}
           OPT_REFRESH: ${{ github.event.client_payload.options.pull_to_refresh }}
           OPT_FULLSCREEN: ${{ github.event.client_payload.options.fullscreen }}
+          OPT_OFFLINE: ${{ github.event.client_payload.options.offline }}
         run: bash build-android.sh
       - name: Restore or create signing key
         env:
