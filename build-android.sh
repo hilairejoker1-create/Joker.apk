@@ -68,6 +68,7 @@ cat > app/src/main/AndroidManifest.xml <<EOF
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
@@ -139,6 +140,12 @@ import java.net.URL;
 import java.net.HttpURLConnection;
 import android.webkit.WebViewClient;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceError;
+import android.webkit.WebSettings;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -151,12 +158,46 @@ public class MainActivity extends AppCompatActivity {
     private static final boolean OPEN_EXTERNAL = $OPT_EXTERNAL;
     private static final boolean BACK_NAV = $OPT_BACK;
     private static final boolean PULL_REFRESH = $OPT_REFRESH;
+    private static final boolean OFFLINE_MODE = ${OPT_OFFLINE:-false};
+    private LinearLayout offlinePanel;
     private static final String UPDATE_URL = "$UPDATE_JAVA";
     private ImageView splash;
     private WebView loginWindow;
     private Dialog loginDialog;
     private long lastUpdateCheck;
     private boolean updateChecking;
+
+    @SuppressWarnings("deprecation")
+    private boolean connected() {
+        ConnectivityManager manager = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        NetworkInfo network = manager == null ? null : manager.getActiveNetworkInfo();
+        return network != null && network.isConnected();
+    }
+    private void configureCache() {
+        if (webView != null) webView.getSettings().setCacheMode(OFFLINE_MODE && !connected() ? WebSettings.LOAD_CACHE_ELSE_NETWORK : WebSettings.LOAD_DEFAULT);
+    }
+    private void showOffline() {
+        if (!OFFLINE_MODE || isFinishing() || isDestroyed() || offlinePanel != null) return;
+        if (refreshLayout != null) refreshLayout.setRefreshing(false);
+        if (splash != null) splash.setVisibility(android.view.View.GONE);
+        offlinePanel = new LinearLayout(this);
+        offlinePanel.setOrientation(LinearLayout.VERTICAL); offlinePanel.setGravity(android.view.Gravity.CENTER);
+        int padding = (int) (32 * getResources().getDisplayMetrics().density);
+        offlinePanel.setPadding(padding, padding, padding, padding); offlinePanel.setBackgroundColor(Color.parseColor("$BACKGROUND_COLOR"));
+        ImageView logo = new ImageView(this); logo.setImageResource(getApplicationInfo().icon);
+        offlinePanel.addView(logo, new LinearLayout.LayoutParams(padding * 3, padding * 3));
+        TextView title = new TextView(this); title.setText("Connexion indisponible"); title.setTextSize(24); title.setGravity(android.view.Gravity.CENTER); title.setTextColor(Color.parseColor("$PRIMARY_COLOR"));
+        offlinePanel.addView(title);
+        TextView message = new TextView(this); message.setText("Les pages déjà consultées restent accessibles si elles sont disponibles en cache. Reconnectez-vous pour continuer."); message.setTextSize(16); message.setGravity(android.view.Gravity.CENTER); message.setPadding(0, padding, 0, padding); message.setTextColor(Color.parseColor("$PRIMARY_COLOR"));
+        offlinePanel.addView(message);
+        android.widget.Button retry = new android.widget.Button(this); retry.setText("Réessayer");
+        retry.setOnClickListener(view -> { hideOffline(); configureCache(); webView.loadUrl(START_URL); }); offlinePanel.addView(retry);
+        addContentView(offlinePanel, new android.view.ViewGroup.LayoutParams(-1, -1));
+    }
+    private void hideOffline() {
+        if (offlinePanel != null && offlinePanel.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) offlinePanel.getParent()).removeView(offlinePanel);
+        offlinePanel = null;
+    }
 
     private boolean sameSite(Uri uri) {
         Uri start = Uri.parse(START_URL);
@@ -215,6 +256,7 @@ public class MainActivity extends AppCompatActivity {
         webView.setBackgroundColor(Color.parseColor("$BACKGROUND_COLOR"));
         webView.getSettings().setJavaScriptEnabled(true);
         webView.getSettings().setDomStorageEnabled(true);
+        configureCache();
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false);
         webView.getSettings().setSupportMultipleWindows(true);
@@ -243,6 +285,10 @@ public class MainActivity extends AppCompatActivity {
             }
         });
         webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (request.isForMainFrame() && OFFLINE_MODE) showOffline();
+            }
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
@@ -284,7 +330,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override protected void onResume() {
-        super.onResume(); if (webView != null) webView.onResume(); checkUpdate();
+        super.onResume(); if (webView != null) { webView.onResume(); configureCache(); } checkUpdate();
     }
     @Override protected void onPause() {
         CookieManager.getInstance().flush(); if (webView != null) webView.onPause(); super.onPause();
