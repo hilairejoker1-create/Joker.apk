@@ -69,6 +69,12 @@ cat > app/src/main/AndroidManifest.xml <<EOF
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
@@ -146,6 +152,15 @@ import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.webkit.PermissionRequest;
+import android.webkit.GeolocationPermissions;
+import android.webkit.ValueCallback;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import androidx.core.app.NotificationCompat;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -166,6 +181,48 @@ public class MainActivity extends AppCompatActivity {
     private Dialog loginDialog;
     private long lastUpdateCheck;
     private boolean updateChecking;
+    private static final boolean CAMERA_ACCESS = ${OPT_CAMERA:-false};
+    private static final boolean MICROPHONE_ACCESS = ${OPT_MICROPHONE:-false};
+    private static final boolean LOCATION_ACCESS = ${OPT_LOCATION:-false};
+    private static final boolean NOTIFICATIONS_ACCESS = ${OPT_NOTIFICATIONS:-false};
+    private Runnable permissionResult;
+    private ValueCallback<Uri[]> fileCallback;
+    private final android.os.Handler updateHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable updatePoll = new Runnable() { public void run() { checkUpdate(); updateHandler.postDelayed(this, 300000); } };
+
+    private void askPermissions(String[] permissions, Runnable result) {
+        if (permissionResult != null) return;
+        boolean granted = true;
+        for (String permission : permissions) if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) granted = false;
+        if (granted) { result.run(); return; }
+        permissionResult = result; requestPermissions(permissions, 71);
+    }
+    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (code == 71 && permissionResult != null) { Runnable result = permissionResult; permissionResult = null; result.run(); }
+    }
+    private void setupNotifications() {
+        if (!NOTIFICATIONS_ACCESS) return;
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (manager != null) manager.createNotificationChannel(new NotificationChannel("updates", "Mises à jour", NotificationManager.IMPORTANCE_DEFAULT));
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33 && !getPreferences(MODE_PRIVATE).getBoolean("notificationAsked", false)) {
+            new AlertDialog.Builder(this).setTitle("Notifications de mises à jour").setMessage("Autoriser les alertes lorsqu’une nouvelle version est disponible ?")
+                .setNegativeButton("Refuser", (dialog, which) -> getPreferences(MODE_PRIVATE).edit().putBoolean("notificationAsked", true).apply())
+                .setPositiveButton("Autoriser", (dialog, which) -> { getPreferences(MODE_PRIVATE).edit().putBoolean("notificationAsked", true).apply(); askPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, () -> {}); }).show();
+        }
+    }
+    private void notifyUpdate(String link, int version) {
+        if (!NOTIFICATIONS_ACCESS || (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)) return;
+        if (getPreferences(MODE_PRIVATE).getInt("notifiedVersion", 0) >= version) return;
+        String installer = getPackageManager().getInstallerPackageName(getPackageName());
+        String target = "com.android.vending".equals(installer) ? "https://play.google.com/store/apps/details?id=" + getPackageName() : link;
+        PendingIntent intent = PendingIntent.getActivity(this, version, new Intent(Intent.ACTION_VIEW, Uri.parse(target)), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (manager != null) manager.notify(version, new NotificationCompat.Builder(this, "updates").setSmallIcon(android.R.drawable.stat_sys_download_done).setContentTitle("Nouvelle mise à jour disponible").setContentText("Une nouvelle version de votre application est prête.").setContentIntent(intent).setAutoCancel(true).build());
+        getPreferences(MODE_PRIVATE).edit().putInt("notifiedVersion", version).apply();
+    }
 
     @SuppressWarnings("deprecation")
     private boolean connected() {
@@ -237,9 +294,10 @@ public class MainActivity extends AppCompatActivity {
                 if (update.optInt("version_code") <= $VERSION_CODE) return;
                 String link = update.optString("url");
                 if (!link.startsWith("https://")) return;
+                notifyUpdate(link, update.optInt("version_code"));
                 runOnUiThread(() -> { if (isFinishing() || isDestroyed()) return; new AlertDialog.Builder(this).setTitle("Mise à jour disponible")
-                    .setMessage("Une nouvelle version de votre application est prête.")
-                    .setNegativeButton("Plus tard", null).setPositiveButton("Mettre à jour", (dialog, which) -> {
+                    .setMessage("Version " + update.optString("version", "") + " : " + update.optString("release_notes", "Améliorations de l’application."))
+                    .setNegativeButton("Continuer avec l’ancienne version", null).setPositiveButton("Mettre à jour", (dialog, which) -> {
                         String installer = getPackageManager().getInstallerPackageName(getPackageName());
                         Uri target = Uri.parse("com.android.vending".equals(installer) ? "https://play.google.com/store/apps/details?id=" + getPackageName() : link);
                         startActivity(new Intent(Intent.ACTION_VIEW, target));
@@ -256,11 +314,40 @@ public class MainActivity extends AppCompatActivity {
         webView.setBackgroundColor(Color.parseColor("$BACKGROUND_COLOR"));
         webView.getSettings().setJavaScriptEnabled(true);
         webView.getSettings().setDomStorageEnabled(true);
+        webView.getSettings().setGeolocationEnabled(LOCATION_ACCESS);
         configureCache();
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false);
         webView.getSettings().setSupportMultipleWindows(true);
         webView.setWebChromeClient(new WebChromeClient() {
+            @Override public void onPermissionRequest(PermissionRequest request) {
+                runOnUiThread(() -> {
+                    if (!sameSite(request.getOrigin())) { request.deny(); return; }
+                    java.util.ArrayList<String> permissions = new java.util.ArrayList<>();
+                    for (String resource : request.getResources()) {
+                        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource) && CAMERA_ACCESS) permissions.add(Manifest.permission.CAMERA);
+                        else if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource) && MICROPHONE_ACCESS) permissions.add(Manifest.permission.RECORD_AUDIO);
+                        else { request.deny(); return; }
+                    }
+                    if (permissionResult != null) { request.deny(); return; }
+                    new AlertDialog.Builder(MainActivity.this).setTitle("Caméra et microphone").setMessage("Autoriser ce site à utiliser les appareils demandés ?")
+                        .setNegativeButton("Refuser", (d,w) -> request.deny()).setPositiveButton("Autoriser", (d,w) -> askPermissions(permissions.toArray(new String[0]), () -> {
+                            for (String permission : permissions) if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) { request.deny(); return; }
+                            request.grant(request.getResources());
+                        })).show();
+                });
+            }
+            @Override public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
+                if (!LOCATION_ACCESS || !sameSite(Uri.parse(origin)) || permissionResult != null) { callback.invoke(origin, false, false); return; }
+                new AlertDialog.Builder(MainActivity.this).setTitle("Localisation").setMessage("Autoriser ce site à accéder à votre position ?")
+                    .setNegativeButton("Refuser", (d,w) -> callback.invoke(origin, false, false)).setPositiveButton("Autoriser", (d,w) -> askPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, () -> callback.invoke(origin, checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED || checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED, false))).show();
+            }
+            @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (fileCallback != null) fileCallback.onReceiveValue(null);
+                fileCallback = callback;
+                try { startActivityForResult(params.createIntent(), 72); return true; }
+                catch (ActivityNotFoundException ignored) { fileCallback = null; return false; }
+            }
             @Override public boolean onCreateWindow(WebView view, boolean dialog, boolean userGesture, Message message) {
                 if (!userGesture || loginWindow != null) return false;
                 loginWindow = new WebView(MainActivity.this);
@@ -327,13 +414,24 @@ public class MainActivity extends AppCompatActivity {
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom); return insets;
         });
         if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) webView.loadUrl(START_URL);
+        android.view.ViewGroup root = findViewById(android.R.id.content);
+        android.view.View content = root.getChildAt(0); root.removeView(content);
+        LinearLayout shell = new LinearLayout(this); shell.setOrientation(LinearLayout.VERTICAL);
+        shell.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+        TextView credit = new TextView(this); credit.setText("Créé avec ⇢ • 〈 • • ᴅᴇᴠ • • ᴋʟɪɴᴛʜᴏɴ • ↼ · association jokerdev"); credit.setTextSize(9); credit.setGravity(android.view.Gravity.CENTER); credit.setPadding(8,8,8,8); credit.setTextColor(Color.parseColor("$PRIMARY_COLOR")); credit.setBackgroundColor(Color.parseColor("$BACKGROUND_COLOR")); shell.addView(credit); setContentView(shell);
+        setupNotifications();
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == 72 && fileCallback != null) { fileCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data)); fileCallback = null; }
     }
 
     @Override protected void onResume() {
-        super.onResume(); if (webView != null) { webView.onResume(); configureCache(); } checkUpdate();
+        super.onResume(); if (webView != null) { webView.onResume(); configureCache(); } updateHandler.removeCallbacks(updatePoll); updateHandler.post(updatePoll);
     }
     @Override protected void onPause() {
-        CookieManager.getInstance().flush(); if (webView != null) webView.onPause(); super.onPause();
+        updateHandler.removeCallbacks(updatePoll); CookieManager.getInstance().flush(); if (webView != null) webView.onPause(); super.onPause();
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         if (webView != null) webView.saveState(state); super.onSaveInstanceState(state);
