@@ -5,6 +5,10 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      CALLBACK_URL: ${{ github.event.client_payload.callback_url }}
+      BUILD_ID: ${{ github.event.client_payload.build_id }}
+      SECRET: ${{ secrets.BUILD_CALLBACK_SECRET }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -16,6 +20,7 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
           sudo apt-get update && sudo apt-get install -y imagemagick
+          bash progress.sh tools
       - name: Generate Android project
         env:
           APP_NAME: ${{ github.event.client_payload.app_name }}
@@ -35,20 +40,30 @@ jobs:
           OPT_REFRESH: ${{ github.event.client_payload.options.pull_to_refresh }}
           OPT_FULLSCREEN: ${{ github.event.client_payload.options.fullscreen }}
           OPT_OFFLINE: ${{ github.event.client_payload.options.offline }}
-        run: bash build-android.sh
+          OPT_CAMERA: ${{ github.event.client_payload.options.camera }}
+          OPT_MICROPHONE: ${{ github.event.client_payload.options.microphone }}
+          OPT_LOCATION: ${{ github.event.client_payload.options.location }}
+          OPT_NOTIFICATIONS: ${{ github.event.client_payload.options.notifications }}
+        run: |
+          bash build-android.sh
+          bash progress.sh project
       - name: Restore or create signing key
         env:
           CALLBACK_URL: ${{ github.event.client_payload.callback_url }}
           BUILD_ID: ${{ github.event.client_payload.build_id }}
           SECRET: ${{ secrets.BUILD_CALLBACK_SECRET }}
-        run: python3 signing.py
+        run: |
+          python3 signing.py
+          bash progress.sh signing
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
       - name: Assemble
         env:
           FORMAT: ${{ github.event.client_payload.meta.output_format }}
-        run: bash assemble.sh
+        run: |
+          bash assemble.sh
+          bash progress.sh assembled
       - name: Name Joker files
         env:
           BUILD_ID: ${{ github.event.client_payload.build_id }}
@@ -56,11 +71,13 @@ jobs:
         run: |
           mkdir -p joker-output
           FILE=$(find app/build/outputs -type f \( -name '*.apk' -o -name '*.aab' \) | head -n1)
-          cp "$FILE" "joker-output/Joker-${BUILD_ID:0:8}-v${VERSION_CODE}.${FILE##*.}"
+          cp "$FILE" "joker-output/jokerdev-${BUILD_ID:0:8}-v${VERSION_CODE}.${FILE##*.}"
       - uses: actions/upload-artifact@v4
         with:
           name: Joker-${{ github.event.client_payload.build_id }}
           path: joker-output/*
+      - name: Confirm artifact
+        run: bash progress.sh artifact
       - name: Return Android file
         env:
           CALLBACK_URL: ${{ github.event.client_payload.callback_url }}
